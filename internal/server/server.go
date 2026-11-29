@@ -87,6 +87,10 @@ type Server struct {
 	// Notify sends notifications to Switchboard. Nil means there's nowhere to keep its
 	// settings, so there are none.
 	Notify *notify.Notifier
+	// WebGUI, if set, is served over plain HTTP on WebGUIListener, its own listener,
+	// never the API's port: the full GUI behind its own sign-in, for a reverse proxy.
+	WebGUI         http.Handler
+	WebGUIListener net.Listener
 
 	heat   heatState
 	tram   tramState
@@ -107,7 +111,14 @@ func (s *Server) baseCtx() context.Context {
 }
 
 // Handler returns the API's routes. Every route requires an allowed client certificate.
-func (s *Server) Handler() http.Handler {
+func (s *Server) Handler() http.Handler { return s.requireClient(s.routes()) }
+
+// InProcessAPI returns the API's routes with no client certificate check, for the web
+// GUI to call in this process once it has signed its user in, and only for that. It
+// isn't served on any listener.
+func (s *Server) InProcessAPI() http.Handler { return s.routes() }
+
+func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
@@ -135,7 +146,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/notify", s.handleNotifyGet)
 	mux.HandleFunc("PUT /v1/notify", s.handleNotifyPut)
 	mux.HandleFunc("POST /v1/notify/test", s.handleNotifyTest)
-	return s.requireClient(mux)
+	return mux
 }
 
 // requireClient checks each request as well as each connection, so revoking a
@@ -316,6 +327,7 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 
 // Serve runs until ctx ends. The port carries two servers: the API, over TLS with client
 // certificates, and the read-only web page, over plain HTTP, which can't reach the API.
+// The web GUI, if there is one, has a listener of its own.
 func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsCfg *tls.Config) error {
 	s.ctx = ctx
 	s.loadPrintJob()
@@ -344,6 +356,24 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsCfg *tls.Config)
 	if s.Notify != nil {
 		go s.Notify.Run(ctx)
 	}
+	// Streams and uploads outlast any overall time limit, so it has none, as the API.
+	gui := &http.Server{
+		Handler:           s.WebGUI,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    16 << 10,
+	}
+	guiDone := make(chan struct{})
+	if s.WebGUI != nil && s.WebGUIListener != nil {
+		go func() {
+			defer close(guiDone)
+			if err := gui.Serve(s.WebGUIListener); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+				log.Printf("web gui: %v", err)
+			}
+		}()
+	} else {
+		close(guiDone)
+	}
 	tlsConns, plainConns := splitListener(ln)
 	defer ln.Close()
 	webDone := make(chan struct{})
@@ -358,6 +388,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsCfg *tls.Config)
 		defer cancel()
 		srv.Shutdown(shutdown)
 		web.Shutdown(shutdown)
+		gui.Shutdown(shutdown)
 	})
 	defer stop()
 	err := srv.ServeTLS(tlsConns, "", "")
@@ -365,6 +396,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsCfg *tls.Config)
 		err = nil
 	}
 	ln.Close()
+	if s.WebGUIListener != nil {
+		s.WebGUIListener.Close()
+	}
 	<-webDone
+	<-guiDone
 	return err
 }

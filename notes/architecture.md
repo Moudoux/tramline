@@ -24,6 +24,7 @@ Run `./build.sh` for checks, tests and binaries in `dist/`, or `./build.sh test`
 - `tramline serve` runs on the Pi as a systemd service. It's the only program that opens the serial port and the only one that talks to the Hue Bridge.
 - Every other command is a client. It runs on any machine, sends one request, and prints JSON for scripts or readable text for people.
 - Clients never contact the printer or bridge directly, so the Hue key stays on the Pi.
+- The server can also serve the full GUI itself, the same page as `tramline gui`, behind an OpenID Connect sign-in, see Web GUI, served by the Pi. It calls the API's handlers in its own process rather than over the network.
 
 **Protocol: HTTPS with JSON, not a custom protocol.** Decided by the user. A custom protocol would have to rebuild what HTTP already provides:
 
@@ -45,4 +46,5 @@ Live status uses Server-Sent Events, which are plain HTTP. It's all in Go's stan
 - `tramline keygen` writes the private key and prints only its fingerprint.
 - The Hue key stays on the server. `hue pair` and the API never return it, and it's never logged.
 - The `.deb`'s install scripts don't create or read any secret.
-- Off limits, though nothing enforces this beyond the rule: `~/.config/tramline/client.key`, and in `/var/lib/tramline/` the files `tls.key` and `hue.key`. The rest of that folder is public or a fingerprint, but it's only readable through sudo anyway.
+- The web GUI's OIDC client secret is in its own file, `/etc/tramline/oidc-client-secret` on the Pi, written by arch-config, never in the config, and never logged or shown.
+- Off limits, though nothing enforces this beyond the rule: `~/.config/tramline/client.key`, `/etc/tramline/oidc-client-secret`, and in `/var/lib/tramline/` the files `tls.key` and `hue.key`. The rest of that folder is public or a fingerprint, but it's only readable through sudo anyway.

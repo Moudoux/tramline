@@ -11,7 +11,7 @@ Part of the Tramline engineering notes, see the [index](README.md). Other sectio
 ### Code
 
 - `gui_cmd.go`: the command, and `openBrowser`, now shared with `tramline web`. Both use `$BROWSER` if it's set.
-- `internal/gui/gui.go`: authentication, the route list, the Pi page's status and model, and uploads. Tests in `gui_test.go`.
+- `internal/gui/gui.go`: authentication, the route list, the Pi page's status and model, and uploads. Tests in `gui_test.go`. **Split 2026-11-29** for the web GUI, see Web GUI, served by the Pi: `App` is the page and routes, reaching the Pi through a `Pi` of handlers, and `Server` is `App` behind this sign-in, with the reverse proxy and the plain-HTTP page as its `Pi`. What `tramline gui` does is unchanged, and its tests are as before.
 - `internal/webui/`: every browser file, embedded by both binaries' roles. `page/` is the read-only page the Pi serves, `gui/` the GUI, and `shared/` what both use, served under `/shared/`: `view.js` (the WebGL renderer and the `PrintView` class that follows a job), `status.js` (state words and formats), `theme.css` (the colours). The Pi serves only `page/` and `shared/`, which a test checks.
 - `internal/server/web/viewer.js` became `shared/view.js` plus `page/page.js`, with no change in what the read-only page does. That was checked in headless Chrome on the simulator.
 - Small additions: `client.Transport()`, `client.Login()`, `client.Explain()` (the "allow this client" message), `server.ValidFileName()`, and `Renderer.offsetX` in the shared view, which the GUI uses to centre the bed beside its panel.

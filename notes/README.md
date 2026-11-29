@@ -2,7 +2,7 @@
 
 The record of Tramline's design, firmware findings, test results and open issues. For what it is and how to use it, see the [README](../README.md).
 
-**A read-only web page, `tramline web`, is installed on the Pi, see Web page. Status: running on the Pi with mutual TLS, paired with the real Hue Bridge, and `tramline power` works on the real plug. Stage 5, read-only printer status, has passed on the real printer. Stage 6, heating, has passed on the real printer, including the 30-minute idle timeout at low temperatures. `tramline tram` works on the real printer. Stage 7 has passed on the real printer. Stage 8, SD upload, has passed on the real printer, at 14 KB/s with a sliced file. Stage 9, `print`, `cancel` and `estop`, has passed on the real printer with a cold file and a small real print. Tram before every print is in use, with only its pass path run on the real printer. The first long print, 4 h 10 min, finished cleanly on 2026-11-04. Stage 10, printing by streaming, has passed on the real printer, including a 63-minute job that finished cleanly on 2026-11-04 with no resends, see Streaming design.** Last updated 2026-11-25.
+**A read-only web page, `tramline web`, is installed on the Pi, see Web page. Status: running on the Pi with mutual TLS, paired with the real Hue Bridge, and `tramline power` works on the real plug. Stage 5, read-only printer status, has passed on the real printer. Stage 6, heating, has passed on the real printer, including the 30-minute idle timeout at low temperatures. `tramline tram` works on the real printer. Stage 7 has passed on the real printer. Stage 8, SD upload, has passed on the real printer, at 14 KB/s with a sliced file. Stage 9, `print`, `cancel` and `estop`, has passed on the real printer with a cold file and a small real print. Tram before every print is in use, with only its pass path run on the real printer. The first long print, 4 h 10 min, finished cleanly on 2026-11-04. Stage 10, printing by streaming, has passed on the real printer, including a 63-minute job that finished cleanly on 2026-11-04 with no resends, see Streaming design.** A web GUI signed in with OpenID Connect is built, see Web GUI, served by the Pi. Last updated 2026-11-29.
 
 | Part | State |
 |---|---|
@@ -29,6 +29,7 @@ The record of Tramline's design, firmware findings, test results and open issues
 | Checksums in `files`, `status` and both web pages | Built 2026-11-21: the Pi's files read again when listed, checked before a stream and during a copy, the card's sum from the copy. `go test` and headless Chrome on the simulator only, not installed. See Checksums |
 | Packages: PKGBUILD for Arch, arm64 `.deb` for the Pi, installed by arch-config | Built 2026-11-21. The Arch package 0.1.0-1 is installed on the desktop. The `.deb` 0.1.0 is released as `tramline-v0.1.0` and installed on the Pi through arch-config, 2026-11-21. See Packages |
 | Notifications to Switchboard, `tramline notify`, the GUI's settings | Built 2026-11-25: print finished, failed or cancelled, a tram check waiting for the knobs, a scheduled print that didn't start, heater and power problems, each on or off, the token kept on the Pi. `go test`, headless Chrome and the CLI on the simulator with a fake Switchboard only, not installed. See Notifications |
+| Web GUI with sign-in, `web_gui` | Built 2026-11-29: the full GUI served by the Pi on its own listener for nginx at `https://print.devops.lan`, signed in with OpenID Connect through Pocket ID, PKCE, server-side sessions, CSRF tokens. `go test`, curl and headless Chrome on the simulator with a fake provider only, not installed, not tried with Pocket ID. See Web GUI, served by the Pi |
 | `tramline update` | Not started |
 
 ## Files
@@ -41,12 +42,13 @@ Read [next-session.md](next-session.md) first. Paths in the notes, such as `inte
 | [goal-and-hardware.md](goal-and-hardware.md) | Goal, hardware, verified connection, M115 capabilities, the USB cable |
 | [firmware.md](firmware.md) | Tramming, the mesh (which command prints it and which mesh a read finds), serial and host behaviour, custom codes |
 | [architecture.md](architecture.md) | Language, build and dependencies, code structure, elevated commands, the secrets rule |
-| [security.md](security.md) | Mutual TLS, allow list, listening addresses, what it does not solve |
+| [security.md](security.md) | Mutual TLS, allow list, listening addresses, the web GUI's sign-in, what it does not solve |
 | [install-and-config.md](install-and-config.md) | Install and updates, config, listening by interface (LAN and Tailscale) |
 | [api.md](api.md) | Every CLI command and its API endpoint |
 | [web-page.md](web-page.md) | tramline web, the 3D view, how it shares the port, trying it on the simulator, status streams |
 | [probe-view.md](probe-view.md) | Live view of the head during the tram check and the mesh probing (both built, simulator only): what the firmware reports, UBL's point order and its fit to the real log, the plan, what's built, and a warning about testing on the simulator |
 | [gui.md](gui.md) | tramline gui: the local web GUI with everything the CLI does, its sign-in, routes, page, tests and what isn't proven |
+| [web-gui.md](web-gui.md) | The web GUI, the same GUI served by the Pi behind an OpenID Connect sign-in: config, Pocket ID's client, how it reuses the GUI, sessions, CSRF, the reverse proxy, tests |
 | [printing.md](printing.md) | Print flow and print design, with firmware findings and results |
 | [streaming.md](streaming.md) | Printing by streaming, lost lines, the long print |
 | [tram-before-printing.md](tram-before-printing.md) | The tram check before every print, the wizard, print --continue |
@@ -120,6 +122,14 @@ The text refers to sections by name, as in "see Stand print result". Sections ma
 | · · Checking the page without a screen | [gui.md](gui.md) |
 | · Tested | [gui.md](gui.md) |
 | · Not proven | [gui.md](gui.md) |
+| Web GUI, served by the Pi | [web-gui.md](web-gui.md) |
+| · Config | [web-gui.md](web-gui.md) |
+| · Pocket ID's client | [web-gui.md](web-gui.md) |
+| · Code, and why it's built this way | [web-gui.md](web-gui.md) |
+| · Sign-in | [web-gui.md](web-gui.md) |
+| · Sessions | [web-gui.md](web-gui.md) |
+| · CSRF and other sites | [web-gui.md](web-gui.md) |
+| · The reverse proxy | [web-gui.md](web-gui.md) |
 | Print flow | [printing.md](printing.md) |
 | Print design | [printing.md](printing.md) |
 | · · Simulator tests | [printing.md](printing.md) |

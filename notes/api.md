@@ -16,6 +16,7 @@ Port `8726` is proposed, which spells TRAM on a phone keypad. Not currently in u
 | `tramline login <url> <server-fingerprint>` | `GET /v1/status` | Check both certificates and save the connection |
 | `tramline status` | `GET /v1/status` | Power, temperatures, job, current activity |
 | `tramline gui [--no-open] [--port <n>]` | Those below, through a server on `127.0.0.1` | Open the full GUI in a browser, see Desktop GUI. Built, simulator only |
+| none, the web GUI | Those of `tramline gui`, on `web_gui`'s own listener | The full GUI served by the server behind an OpenID Connect sign-in, with `/auth/login`, `/auth/callback`, `/auth/logout` and `/auth/signed-out`. Built 2026-11-29, simulator only, see Web GUI, served by the Pi |
 | `tramline web [--url]` | `http://<host>:8726/`, no certificate | Open the read-only web page in a browser, or just show its address. Built |
 | `tramline watch` | `GET /v1/events` | Live status stream |
 | `tramline power on\|off` | `POST /v1/power` | Plug control; off refuses while hot or printing |

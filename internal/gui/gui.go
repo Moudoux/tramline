@@ -1,7 +1,13 @@
-// Package gui is tramline gui: a web app served on this machine only, which does what
-// the client's commands do from a browser.
+// Package gui is the full GUI: a web app that does what the client's commands do from a
+// browser. It's served two ways, with the same page and routes, App, and a Pi that says
+// how to reach the server:
 //
-// The browser talks only to this server, on 127.0.0.1. This server talks to the Pi with
+//   - tramline gui, Server here, on this machine only, which reaches the Pi over mutual
+//     TLS with the client's certificate.
+//   - The web GUI, served by the server itself behind an OpenID Connect sign-in, see
+//     internal/webgui, which calls the server's own handlers in its process.
+//
+// For tramline gui, the browser talks only to this server, on 127.0.0.1. This server talks to the Pi with
 // the client's certificate, so the key never reaches the browser, and the Pi's own rules
 // still decide what's allowed. Browsers are kept out unless they were opened by
 // tramline gui itself, the way Jupyter does it:
@@ -87,26 +93,54 @@ type Files interface {
 	PutFile(name string, content io.Reader, size int64, sha256 string) (server.FileRecord, error)
 }
 
-// Server is one run of tramline gui.
+// Pi is how the GUI reaches the server. tramline gui forwards over mutual TLS, and the
+// web GUI calls the server's own handlers.
+type Pi struct {
+	// API serves the routes in APIRoutes, at their own paths.
+	API http.Handler
+	// Page serves the read-only page's GET /api/status, /api/events and /api/model/{id}.
+	Page http.Handler
+	// Files is for uploads, which reach the API's PUT /v1/files/{name} only through it.
+	Files Files
+	// Address is the server's address, as the About tab shows it.
+	Address string
+}
+
+// AppOptions are what NewApp needs.
+type AppOptions struct {
+	Pi      Pi
+	Version string
+	// TmpDir is a private folder for uploads, which the caller removes.
+	TmpDir string
+	// Info adds to GET /gui/info, such as who's signed in. It may be nil.
+	Info func(r *http.Request) map[string]any
+}
+
+// App is the GUI's page and routes, with no sign-in: whatever serves it must let only
+// signed-in browsers through to it.
+type App struct {
+	pi      Pi
+	version string
+	info    func(r *http.Request) map[string]any
+	mux     *http.ServeMux
+	// tmpDir holds uploads while they're hashed and sent.
+	tmpDir string
+
+	mu     sync.Mutex
+	upload *Upload
+}
+
+// Server is one run of tramline gui: App behind a one-time sign-in, on 127.0.0.1.
 type Server struct {
+	*App
 	// Addr is host:port of this server, which the Host header and the origin must match.
 	addr    string
 	cookie  string
 	token   string
 	session string
-	version string
-	files   Files
-	pageURL *url.URL
-	page    *http.Client
-	// events is for the page's stream, which has no end, so no overall time limit.
-	events *http.Client
-	mux    *http.ServeMux
-	// tmpDir holds uploads while they're hashed and sent.
-	tmpDir string
 
 	mu        sync.Mutex
 	tokenUsed bool
-	upload    *Upload
 }
 
 // Upload is the latest upload, which the page follows.
@@ -138,7 +172,8 @@ type Options struct {
 	TmpDir string
 }
 
-// New makes a server with a fresh token and session.
+// New makes tramline gui's server with a fresh token and session, which reaches the Pi
+// over the network.
 func New(o Options) (*Server, error) {
 	if !strings.HasPrefix(o.Addr, "127.0.0.1:") {
 		return nil, fmt.Errorf("the GUI only listens on 127.0.0.1, not %s", o.Addr)
@@ -151,20 +186,6 @@ func New(o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{
-		addr:    o.Addr,
-		version: o.Version,
-		files:   o.Files,
-		pageURL: page,
-		page:    &http.Client{Timeout: pageTimeout},
-		events:  &http.Client{Transport: eventsTransport()},
-		tmpDir:  o.TmpDir,
-		// Cookies don't keep to one port, so each run has its own name.
-		cookie:  "tramline_gui_" + strings.TrimPrefix(o.Addr, "127.0.0.1:"),
-		token:   random(),
-		session: random(),
-	}
-	s.mux = http.NewServeMux()
 	proxy := &httputil.ReverseProxy{
 		Transport: o.API,
 		Rewrite: func(r *httputil.ProxyRequest) {
@@ -188,23 +209,53 @@ func New(o Options) (*Server, error) {
 			writeError(w, http.StatusBadGateway, "can't reach the Pi: "+client.Explain(err).Error())
 		},
 	}
+	app := NewApp(AppOptions{
+		Pi: Pi{
+			API: proxy,
+			Page: &remotePage{
+				url:    page,
+				page:   &http.Client{Timeout: pageTimeout},
+				events: &http.Client{Transport: eventsTransport()},
+			},
+			Files:   o.Files,
+			Address: page.Host,
+		},
+		Version: o.Version,
+		TmpDir:  o.TmpDir,
+	})
+	return &Server{
+		App:  app,
+		addr: o.Addr,
+		// Cookies don't keep to one port, so each run has its own name.
+		cookie:  "tramline_gui_" + strings.TrimPrefix(o.Addr, "127.0.0.1:"),
+		token:   random(),
+		session: random(),
+	}, nil
+}
+
+// NewApp makes the GUI's routes for a Pi.
+func NewApp(o AppOptions) *App {
+	a := &App{pi: o.Pi, version: o.Version, info: o.Info, tmpDir: o.TmpDir, mux: http.NewServeMux()}
 	forward := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
-		proxy.ServeHTTP(w, r)
+		a.pi.API.ServeHTTP(w, r)
 	})
 	for _, route := range APIRoutes {
-		s.mux.Handle(route, forward)
+		a.mux.Handle(route, forward)
 	}
-	s.mux.Handle("GET /", http.FileServerFS(webui.GUI()))
-	s.mux.Handle("GET /shared/", http.StripPrefix("/shared", http.FileServerFS(webui.Shared())))
-	s.mux.HandleFunc("GET /pi/status", s.handlePageStatus)
-	s.mux.HandleFunc("GET /pi/events", s.handlePageEvents)
-	s.mux.HandleFunc("GET /pi/model/{id}", s.handlePageModel)
-	s.mux.HandleFunc("GET /gui/info", s.handleInfo)
-	s.mux.HandleFunc("POST /gui/upload", s.handleUpload)
-	s.mux.HandleFunc("GET /gui/upload", s.handleUploadStatus)
-	return s, nil
+	a.mux.Handle("GET /", http.FileServerFS(webui.GUI()))
+	a.mux.Handle("GET /shared/", http.StripPrefix("/shared", http.FileServerFS(webui.Shared())))
+	a.mux.HandleFunc("GET /pi/status", a.toPage("/api/status"))
+	a.mux.HandleFunc("GET /pi/events", a.toPage("/api/events"))
+	a.mux.HandleFunc("GET /pi/model/{id}", a.handlePageModel)
+	a.mux.HandleFunc("GET /gui/info", a.handleInfo)
+	a.mux.HandleFunc("POST /gui/upload", a.handleUpload)
+	a.mux.HandleFunc("GET /gui/upload", a.handleUploadStatus)
+	return a
 }
+
+// ServeHTTP serves the GUI to a browser that's already been let in.
+func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.mux.ServeHTTP(w, r) }
 
 // Token is the one-time token for the address the browser is opened at.
 func (s *Server) Token() string { return s.token }
@@ -252,7 +303,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "not signed in: open the GUI with tramline gui, which signs this browser in")
 		return
 	}
-	s.mux.ServeHTTP(w, r)
+	s.App.ServeHTTP(w, r)
 }
 
 // login swaps the one-time token for the session cookie.
@@ -290,22 +341,51 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 }
 
 // handleInfo tells the page this side's version and which Pi it talks to.
-func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
 	perMB := server.CopyEstimate(gcode.Info{SDSize: 1 << 20}).Seconds()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"version":                   s.version,
-		"server":                    s.pageURL.Host,
+	out := map[string]any{
+		"version":                   a.version,
+		"server":                    a.pi.Address,
 		"max_upload":                server.MaxUpload,
 		"tram_tolerance":            tram.Tolerance,
 		"copy_bytes_per_second":     float64(1<<20) / perMB,
 		"schedule_min_lead_minutes": server.ScheduleMinLead.Minutes(),
-	})
+	}
+	if a.info != nil {
+		for k, v := range a.info(r) {
+			out[k] = v
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
-// The read-only page's status and model come from the Pi's memory, so they're cheap to
-// ask for once a second, unlike /v1/status, which asks the Hue Bridge each time.
-func (s *Server) handlePageStatus(w http.ResponseWriter, r *http.Request) {
-	s.fromPage(w, r, "api/status")
+// toPage passes a request on to the read-only page's route at path. Its status and model
+// come from the Pi's memory, so they're cheap to ask for once a second, unlike
+// /v1/status, which asks the Hue Bridge each time.
+func (a *App) toPage(path string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		out := r.Clone(r.Context())
+		out.URL = &url.URL{Path: path}
+		out.RequestURI = ""
+		a.pi.Page.ServeHTTP(w, out)
+	}
+}
+
+func (a *App) handlePageModel(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id < 0 {
+		writeError(w, http.StatusNotFound, "no such job")
+		return
+	}
+	a.toPage("/api/model/"+strconv.Itoa(id))(w, r)
+}
+
+// remotePage is the Pi's read-only page over plain HTTP, for tramline gui.
+type remotePage struct {
+	url  *url.URL
+	page *http.Client
+	// events is for the page's stream, which has no end, so no overall time limit.
+	events *http.Client
 }
 
 func eventsTransport() http.RoundTripper {
@@ -314,14 +394,23 @@ func eventsTransport() http.RoundTripper {
 	return t
 }
 
-// handlePageEvents passes on the read-only page's status stream, each event as it comes.
-func (s *Server) handlePageEvents(w http.ResponseWriter, r *http.Request) {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.pageURL.ResolveReference(&url.URL{Path: "api/events"}).String(), nil)
+func (p *remotePage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/")
+	if path == "api/events" {
+		p.streamEvents(w, r)
+		return
+	}
+	p.fromPage(w, r, path)
+}
+
+// streamEvents passes on the read-only page's status stream, each event as it comes.
+func (p *remotePage) streamEvents(w http.ResponseWriter, r *http.Request) {
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, p.url.ResolveReference(&url.URL{Path: "api/events"}).String(), nil)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	resp, err := s.events.Do(req)
+	resp, err := p.events.Do(req)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "can't reach the Pi: "+err.Error())
 		return
@@ -349,22 +438,13 @@ func (s *Server) handlePageEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handlePageModel(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(r.PathValue("id"))
-	if err != nil || id < 0 {
-		writeError(w, http.StatusNotFound, "no such job")
-		return
-	}
-	s.fromPage(w, r, "api/model/"+strconv.Itoa(id))
-}
-
-func (s *Server) fromPage(w http.ResponseWriter, r *http.Request, path string) {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.pageURL.ResolveReference(&url.URL{Path: path}).String(), nil)
+func (p *remotePage) fromPage(w http.ResponseWriter, r *http.Request, path string) {
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, p.url.ResolveReference(&url.URL{Path: path}).String(), nil)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	resp, err := s.page.Do(req)
+	resp, err := p.page.Do(req)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "can't reach the Pi: "+err.Error())
 		return
@@ -379,28 +459,28 @@ func (s *Server) fromPage(w http.ResponseWriter, r *http.Request, path string) {
 	io.Copy(w, resp.Body)
 }
 
-func (s *Server) handleUploadStatus(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
+func (a *App) handleUploadStatus(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
 	var out *Upload
-	if s.upload != nil {
-		u := *s.upload
+	if a.upload != nil {
+		u := *a.upload
 		out = &u
 	}
-	s.mu.Unlock()
+	a.mu.Unlock()
 	writeJSON(w, http.StatusOK, out)
 }
 
 // setUpload changes the upload the page follows.
-func (s *Server) setUpload(change func(u *Upload)) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	change(s.upload)
+func (a *App) setUpload(change func(u *Upload)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	change(a.upload)
 }
 
 // handleUpload does what tramline upload does: it hashes the file, and sends it unless
 // the Pi already has the same one. The file goes to a private temporary folder first, as
 // the hash goes before the file. Once it's on the Pi, the browser can go.
-func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("name")
 	if err := server.ValidFileName(name); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -415,17 +495,17 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("the file is bigger than the %d MB the server takes", server.MaxUpload>>20))
 		return
 	}
-	s.mu.Lock()
-	if u := s.upload; u != nil && (u.Phase == "receiving" || u.Phase == "sending") {
-		s.mu.Unlock()
+	a.mu.Lock()
+	if u := a.upload; u != nil && (u.Phase == "receiving" || u.Phase == "sending") {
+		a.mu.Unlock()
 		writeError(w, http.StatusConflict, "another upload is running: "+u.Name)
 		return
 	}
-	s.upload = &Upload{Name: name, Phase: "receiving", Total: size}
-	s.mu.Unlock()
+	a.upload = &Upload{Name: name, Phase: "receiving", Total: size}
+	a.mu.Unlock()
 
-	rec, already, err := s.receiveAndSend(r, name, size)
-	s.setUpload(func(u *Upload) {
+	rec, already, err := a.receiveAndSend(r, name, size)
+	a.setUpload(func(u *Upload) {
 		if err != nil {
 			u.Phase, u.Error = "failed", err.Error()
 			return
@@ -440,16 +520,16 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"file": rec, "already": already})
 }
 
-func (s *Server) receiveAndSend(r *http.Request, name string, size int64) (server.FileRecord, bool, error) {
+func (a *App) receiveAndSend(r *http.Request, name string, size int64) (server.FileRecord, bool, error) {
 	var rec server.FileRecord
-	f, err := os.CreateTemp(s.tmpDir, "upload-*")
+	f, err := os.CreateTemp(a.tmpDir, "upload-*")
 	if err != nil {
 		return rec, false, err
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
 	hash := sha256.New()
-	got, err := io.Copy(io.MultiWriter(f, hash, s.counter()), io.LimitReader(r.Body, size+1))
+	got, err := io.Copy(io.MultiWriter(f, hash, a.counter()), io.LimitReader(r.Body, size+1))
 	if err != nil {
 		return rec, false, fmt.Errorf("receiving the file: %w", err)
 	}
@@ -458,7 +538,7 @@ func (s *Server) receiveAndSend(r *http.Request, name string, size int64) (serve
 	}
 	sum := hex.EncodeToString(hash.Sum(nil))
 
-	old, err := s.files.File(name)
+	old, err := a.pi.Files.File(name)
 	switch {
 	case err == nil && old.SHA256 == sum:
 		return old, true, nil
@@ -468,15 +548,15 @@ func (s *Server) receiveAndSend(r *http.Request, name string, size int64) (serve
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return rec, false, err
 	}
-	s.setUpload(func(u *Upload) { u.Phase, u.Bytes = "sending", 0 })
-	rec, err = s.files.PutFile(name, io.TeeReader(f, s.counter()), size, sum)
+	a.setUpload(func(u *Upload) { u.Phase, u.Bytes = "sending", 0 })
+	rec, err = a.pi.Files.PutFile(name, io.TeeReader(f, a.counter()), size, sum)
 	return rec, false, err
 }
 
 // counter adds what passes through it to the upload's progress.
-func (s *Server) counter() io.Writer {
+func (a *App) counter() io.Writer {
 	return writerFunc(func(p []byte) (int, error) {
-		s.setUpload(func(u *Upload) { u.Bytes += int64(len(p)) })
+		a.setUpload(func(u *Upload) { u.Bytes += int64(len(p)) })
 		return len(p), nil
 	})
 }

@@ -111,3 +111,49 @@ func TestTramSoakSeconds(t *testing.T) {
 		}
 	}
 }
+
+func TestWebGUI(t *testing.T) {
+	base := `{"listen_interfaces":["eth0"],"port":8726,"serial":{"device":"/dev/x","baud":250000},"web_gui":`
+	const oidc = `"oidc":{"issuer":"https://auth.devops.lan","client_id":"abc","client_secret_file":"/etc/tramline/oidc-client-secret"}`
+	load := func(webGUI string) (*Config, error) {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(base+webGUI+"}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	if cfg, err := Load(write(t, good)); err != nil || cfg.WebGUI != nil {
+		t.Fatalf("absent means off: %+v %v", cfg, err)
+	}
+	cfg, err := load(`{"listen_interfaces":["docker0"],"public_url":"https://print.devops.lan/",` + oidc + `}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := cfg.WebGUI
+	if w.Port != DefaultWebGUIPort || w.PublicURL != "https://print.devops.lan" || w.OIDC.ClientID != "abc" || len(w.OIDC.AllowedGroups) != 0 {
+		t.Errorf("got %+v", w)
+	}
+	if _, err := load(`{"listen":"127.0.0.1:18727","public_url":"http://127.0.0.1:18727","oidc":{"issuer":"http://127.0.0.1:18728","client_id":"sim","client_secret_file":"/tmp/s","allowed_groups":["printing"]}}`); err != nil {
+		t.Errorf("the simulator's: %v", err)
+	}
+	tests := []struct{ webGUI, want string }{
+		{`{"public_url":"https://print.devops.lan",` + oidc + `}`, "required"},
+		{`{"listen_interfaces":["docker0"],"port":8726,"public_url":"https://print.devops.lan",` + oidc + `}`, "differ from the API's"},
+		{`{"listen_interfaces":["docker0"],"listen":"127.0.0.1:1","public_url":"https://print.devops.lan",` + oidc + `}`, "can't be used with"},
+		{`{"listen_interfaces":["docker0"],"public_url":"http://print.devops.lan",` + oidc + `}`, "https"},
+		{`{"listen_interfaces":["docker0"],"public_url":"https://print.devops.lan/gui",` + oidc + `}`, "path"},
+		{`{"listen_interfaces":["docker0"],"public_url":"https://print.devops.lan/?x=1",` + oidc + `}`, "plain address"},
+		{`{"listen_interfaces":["docker0"],"public_url":"",` + oidc + `}`, "public_url"},
+		{`{"listen_interfaces":["docker0"],"public_url":"https://print.devops.lan","oidc":{"issuer":"http://auth.devops.lan","client_id":"abc","client_secret_file":"/s"}}`, "oidc.issuer"},
+		{`{"listen_interfaces":["docker0"],"public_url":"https://print.devops.lan","oidc":{"issuer":"https://auth.devops.lan","client_secret_file":"/s"}}`, "client_id"},
+		{`{"listen_interfaces":["docker0"],"public_url":"https://print.devops.lan","oidc":{"issuer":"https://auth.devops.lan","client_id":"abc"}}`, "client_secret_file"},
+		{`{"listen_interfaces":["docker0"],"public_url":"https://print.devops.lan","oidc":{"issuer":"https://auth.devops.lan","client_id":"abc","client_secret_file":"secret"}}`, "absolute"},
+		{`{"listen_interfaces":["docker0"],"public_url":"https://print.devops.lan","oidc":{"issuer":"https://auth.devops.lan","client_id":"abc","client_secret_file":"/s","allowed_groups":[""]}}`, "allowed_groups"},
+		{`{"listen_interfaces":["docker0"],"public_url":"https://print.devops.lan","oidc":{"issuer":"https://auth.devops.lan","client_id":"abc","client_secret":"x","client_secret_file":"/s"}}`, "unknown field"},
+	}
+	for _, tt := range tests {
+		if _, err := load(tt.webGUI); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: got %v, want %q", tt.webGUI, err, tt.want)
+		}
+	}
+}

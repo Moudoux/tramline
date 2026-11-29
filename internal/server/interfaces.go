@@ -12,7 +12,10 @@ import (
 // DefaultInterfaceCheck is how often an interface's addresses are looked at.
 const DefaultInterfaceCheck = 30 * time.Second
 
-// InterfaceIPs gives the addresses of a network interface that can be listened on.
+// InterfaceIPs gives the addresses of a network interface that can be listened on. An
+// interface that's down still counts if it has addresses, as docker0 is with no container
+// on the default bridge: Linux keeps its addresses, and they can still be listened on
+// and reached from the host and from containers on other bridges.
 func InterfaceIPs(name string) ([]net.IP, error) {
 	iface, err := net.InterfaceByName(name)
 	if err != nil {

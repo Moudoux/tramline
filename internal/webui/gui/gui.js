@@ -1,6 +1,7 @@
 // Tramline's GUI. Everything goes through tramline gui on this machine, which forwards
-// it to the Pi with the client's certificate. The Pi's rules decide what's allowed, and
-// its error messages are shown as they come.
+// it to the Pi with the client's certificate, or, as the web GUI, to the server that
+// serves this page, once signed in there. The Pi's rules decide what's allowed, and its
+// error messages are shown as they come.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -49,21 +50,41 @@ placeView();
 
 class Gone extends Error {}
 
+// The web GUI is signed in with the server's own sign-in, and tramline gui by the link
+// it opens, so what to do when signed out differs.
+const isWeb = () => info.mode === "web";
+const CSRF_HEADER = "X-Tramline-CSRF";
+
+function notSignedIn(signIn) {
+  if (isWeb() || signIn) {
+    signedOut("Signed out", "This sign-in has ended. Anything already sent to the Pi carries on there.", { href: signIn || info.sign_in || "/auth/login", text: "Sign in again" });
+  } else {
+    signedOut("This tab isn't signed in", "Run tramline gui, which opens a signed-in tab. Each sign-in link works once.");
+  }
+}
+
 async function api(method, path, body) {
   const opts = { method, cache: "no-store", headers: {} };
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
+  if (method !== "GET" && method !== "HEAD" && info.csrf) opts.headers[CSRF_HEADER] = info.csrf;
   let resp;
   try {
     resp = await fetch(path, opts);
   } catch (err) {
+    if (isWeb()) {
+      signedOut("Can't reach Tramline", "The Pi, or the proxy in front of it, isn't answering. Reload the page to try again. Anything already sent to the Pi carries on there.");
+      throw new Gone("can't reach the server");
+    }
     signedOut("tramline gui has stopped", "Run tramline gui again to carry on. Anything already sent to the Pi carries on there.");
     throw new Gone("tramline gui isn't running");
   }
   if (resp.status === 401) {
-    signedOut("This tab isn't signed in", "Run tramline gui, which opens a signed-in tab. Each sign-in link works once.");
+    let signIn = "";
+    try { signIn = (await resp.json()).sign_in || ""; } catch { /* tramline gui's has none */ }
+    notSignedIn(signIn);
     throw new Gone("not signed in");
   }
   const text = await resp.text();
@@ -75,12 +96,26 @@ async function api(method, path, body) {
   return data;
 }
 
-function signedOut(title, text) {
+function signedOut(title, text, link) {
   if (gone) return;
   gone = true;
   $("signed-out-title").textContent = title;
   $("signed-out-text").textContent = text;
+  const a = $("signed-out-link");
+  a.hidden = !link;
+  if (link) {
+    a.href = link.href;
+    a.textContent = link.text;
+  }
   $("signed-out").hidden = false;
+}
+
+// signOut ends the web GUI's session, then shows that it's ended.
+async function signOut() {
+  try {
+    await api("POST", info.sign_out);
+  } catch { /* signed out already, or the server is gone: either way, go */ }
+  window.location.href = info.signed_out || "/auth/signed-out";
 }
 
 // ---- Small helpers ----
@@ -918,6 +953,7 @@ async function upload(f) {
       const xhr = new XMLHttpRequest();
       xhr.open("POST", `/gui/upload?name=${encodeURIComponent(name)}`);
       xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      if (info.csrf) xhr.setRequestHeader(CSRF_HEADER, info.csrf);
       xhr.upload.onprogress = (e) => {
         if (!e.lengthComputable) return;
         const pct = (100 * e.loaded) / e.total;
@@ -928,7 +964,7 @@ async function upload(f) {
         let data = null;
         try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
         if (xhr.status === 401) {
-          signedOut("This tab isn't signed in", "Run tramline gui, which opens a signed-in tab.");
+          notSignedIn((data && data.sign_in) || "");
           reject(new Gone("not signed in"));
         } else if (xhr.status !== 200) {
           reject(new Error((data && data.error) || `${xhr.status} ${xhr.statusText}`));
@@ -936,7 +972,7 @@ async function upload(f) {
           resolve(data);
         }
       };
-      xhr.onerror = () => reject(new Error("tramline gui stopped answering"));
+      xhr.onerror = () => reject(new Error(isWeb() ? "the server stopped answering" : "tramline gui stopped answering"));
       xhr.send(f);
     });
     box.classList.add("done");
@@ -1446,6 +1482,12 @@ async function fireEstop() {
     info = { ...info, ...(await api("GET", "/gui/info")) };
     $("about-gui").textContent = info.version;
     $("about-address").textContent = info.server;
+    if (isWeb()) {
+      $("account-user").textContent = info.user;
+      $("account").hidden = false;
+      $("sign-out").addEventListener("click", signOut);
+      $("about-gui-label").textContent = "Web GUI";
+    }
   } catch { /* shown by the polls */ }
   pageFollow = followStatus({
     url: "/pi/events",

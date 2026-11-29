@@ -21,6 +21,7 @@
     </div>
     <span id="badge" class="badge">connecting</span>
   </header>
+  <p id="account" class="account" hidden>Signed in as <strong id="account-user"></strong> · <button id="sign-out" type="button" class="link">Sign out</button></p>
 
   <section id="now" class="card">
     <p id="file" class="file"></p>
@@ -170,7 +171,7 @@
       <div class="block">
         <h2>About</h2>
         <dl class="about">
-          <dt>This GUI</dt><dd id="about-gui">–</dd>
+          <dt id="about-gui-label">This GUI</dt><dd id="about-gui">–</dd>
           <dt>Server on the Pi</dt><dd id="about-server">–</dd>
           <dt>Address</dt><dd id="about-address">–</dd>
         </dl>
@@ -192,6 +193,7 @@
   <div class="card">
     <h2 id="signed-out-title">Not connected</h2>
     <p id="signed-out-text"></p>
+    <a id="signed-out-link" class="btn primary" hidden></a>
   </div>
 </div>
 

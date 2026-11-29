@@ -35,6 +35,8 @@ Built 2026-11-21, at the user's request: a PKGBUILD for the client on Arch, and 
 
 `listen_interfaces` and `port` say where to serve, see Listening by interface. `listen`, one fixed address and port, can replace them, and is what the simulator uses.
 
+`web_gui` is optional, absent meaning off: the full GUI served by the server behind an OpenID Connect sign-in, on a listener of its own, see Config under Web GUI, served by the Pi for every field. It needs nothing new in the unit or the package: the secret file is read from `/etc`, which `ProtectSystem=strict` leaves readable, uploads are spooled in `/var/lib/tramline/web-gui-uploads`, and talking to Pocket ID is HTTPS over `AF_INET` or `AF_INET6`, with the system's CA bundle.
+
 ```json
 {
   "listen_interfaces": ["eth0", "tailscale0"],
@@ -60,6 +62,7 @@ Built 2026-11-04, at the user's request, so the Pi can be used from other device
 - **It never fails to start,** so a mistyped interface name shows up only in the log, as `no such network interface`, with the server running and not reachable there. If `eth0` were misnamed, the LAN wouldn't answer.
 - **`eth0` doesn't cover `eth0.2`,** which is its own interface, as `ip -br addr` shows.
 - **It needs `AF_NETLINK` in the service's `RestrictAddressFamilies`:** Go uses it to look up an interface's addresses. Without it the log says `netlinkrib: address family not supported by protocol`, and nothing can be listened on, so a new config needs the new service file. Checked with `systemd-run --user` on the desktop, both ways.
+- **The web GUI's listener is another `InterfaceListener`,** on `web_gui.listen_interfaces` and `web_gui.port`, 8727 by default, so `docker0` works the same way. An interface that's down but has addresses still counts, as `docker0` is with no container on the default bridge.
 - **Same server on every address:** the page has no login, so every device on the tailnet can see it, which the user accepted. The API still needs an allowed client certificate.
 - **The client's URL uses the name:** `tramline login https://raspberrypi:8726 <fingerprint>`, which the user has done. The client checks the server by fingerprint, not by name, so the certificate's IP entry doesn't matter and nothing needs regenerating. `raspberrypi` resolves to the LAN address through the router, and should resolve to the Tailscale one through MagicDNS, which hasn't been tried yet.
 - **Upload limit:** the client's 30-minute limit was sized for a home network, so a big upload over a slow connection could hit it.

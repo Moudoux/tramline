@@ -44,7 +44,10 @@ Server, on the Pi:
   tramline allow <fingerprint> [--name <name>]   allow a client, no restart needed
   tramline revoke <fingerprint>                  remove a client
   tramline clients                               list allowed clients
-  tramline serve [--config <file>] [--sim]       run the server, see sim-web.sh to try --sim
+  tramline serve [--config <file>] [--sim]       run the server, see sim-web.sh to try --sim.
+                                                 With web_gui in the config, it also serves the
+                                                 full GUI behind an OpenID Connect sign-in, and
+                                                 --sim --sim-oidc runs a made-up provider for it
 
 Client:
   tramline keygen                                create this client's key, once
@@ -296,8 +299,12 @@ func runServe(args []string) error {
 	simLevel := fs.Bool("sim-level", false, "with --sim, a bed that passes its tram check")
 	simLineDelay := fs.Duration("sim-line-delay", 0, "with --sim, how long each numbered line takes")
 	simPrintTime := fs.Duration("sim-print-time", 2*time.Minute, "with --sim, how long a print from the card takes")
+	simOIDC := fs.Bool("sim-oidc", false, "with --sim and web_gui, run a made-up sign-in provider at its oidc.issuer, which signs anyone in")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *simOIDC && !*useSim {
+		return errors.New("--sim-oidc is only for the simulator, with --sim")
 	}
 	cfg, err := config.Load(*path)
 	if err != nil {
@@ -372,6 +379,13 @@ func runServe(args []string) error {
 			PlugID:   cfg.Hue.PlugLightID,
 			DataDir:  cfg.DataDir,
 		}
+	}
+	if cfg.WebGUI != nil {
+		if err := setUpWebGUI(ctx, s, cfg, *simOIDC); err != nil {
+			return err
+		}
+	} else if *simOIDC {
+		return errors.New("--sim-oidc needs web_gui in the config")
 	}
 	go printer.Run(ctx)
 	return s.Serve(ctx, ln, tlsCfg)

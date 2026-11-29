@@ -1,6 +1,6 @@
 # Tramline
 
-A small print server for an Ender 3 V2, running on a Raspberry Pi. It's a lightweight alternative to OctoPrint: one Go binary with no dependencies that switches the printer's plug, heats, checks the bed's tram and prints. `tramline gui` does all of that from a browser on your computer, and a read-only web page on the Pi shows the print in 3D.
+A small print server for an Ender 3 V2, running on a Raspberry Pi. It's a lightweight alternative to OctoPrint: one Go binary with no dependencies that switches the printer's plug, heats, checks the bed's tram and prints. `tramline gui` does all of that from a browser on your computer, the Pi can serve the same GUI itself behind a sign-in with your OpenID Connect provider, and a read-only web page on the Pi shows the print in 3D.
 
 The name joins bed **tram**ming with the serial **line** to the printer.
 
@@ -18,8 +18,9 @@ The name joins bed **tram**ming with the serial **line** to the printer.
 - **Notifications:** the Pi sends them to a [Switchboard](notes/notifications.md) server when a print finishes, fails or is cancelled, when a tram check needs the knobs turned, when a scheduled print doesn't start, and when the heaters or power have a problem. Each event can be switched on or off, from `tramline notify` or the GUI, and the token stays on the Pi.
 - **Status:** power, temperatures, the current job, progress and how recent scheduled prints ended, also as JSON.
 - **Desktop GUI:** `tramline gui` does everything the commands do in a browser on your computer, with drag-and-drop uploads, a 3D print view, a live tram check and the mesh as a coloured surface.
+- **Web GUI with sign-in:** optionally, the Pi serves the same full GUI itself, for a reverse proxy such as nginx with HTTPS, signed in with OpenID Connect, such as Pocket ID, instead of a client key. Off unless configured.
 - **Web page:** a read-only status page with a 3D view of the print, served by the Pi to any browser or phone, with no login.
-- **Security:** mutual TLS with a key per client, allowed and revoked by fingerprint on the Pi, listening only on the LAN and Tailscale.
+- **Security:** mutual TLS with a key per client, allowed and revoked by fingerprint on the Pi, listening only on the LAN and Tailscale. The web GUI uses the code flow with PKCE, checked ID tokens, server-side sessions and CSRF tokens.
 - **Simulator:** `serve --sim` runs a simulated printer and plug, so prints and the GUI can be tried on your computer without the Pi.
 - **One binary:** server and client in one Go binary, standard library only, with no dependencies. The client runs on Linux and macOS, and the server on Linux, which can open the printer's serial port.
 
@@ -27,11 +28,12 @@ The name joins bed **tram**ming with the serial **line** to the printer.
 
 ```
 your computer ── HTTPS, client certificates ──┐      ┌── USB ──▶ printer
-                                              ├─▶ Pi ┤
-any browser ──── HTTP, read-only ─────────────┘      └── LAN ──▶ Hue plug
+any browser ──── HTTP, read-only ─────────────┼─▶ Pi ┤
+any browser ── HTTPS ─▶ nginx ── HTTP, signed ┘      └── LAN ──▶ Hue plug
+                          in with OpenID Connect
 ```
 
-The same binary is both server and client. Only the server touches the printer and the plug.
+The same binary is both server and client. Only the server touches the printer and the plug. The web GUI, the last line, is optional, with nginx on the Pi and the sign-in at your OpenID Connect provider.
 
 ## Printing
 
@@ -121,6 +123,33 @@ Run `tramline help` for everything, including the options and the commands used 
 - **It signs the browser in once,** with a link that only works one time. To open it in another browser or after closing it, run `tramline gui` again.
 - **The Pi still decides:** printing, scheduling and tram checks need the "bed is clear" box ticked each time, and the Pi's own rules apply as they do to the commands.
 - **The emergency stop is held** for just over half a second, so a stray click can't set it off.
+
+## Web GUI with sign-in
+
+The Pi can also serve the full GUI itself, the same page as `tramline gui`, to any browser that signs in with your OpenID Connect provider, such as Pocket ID. It's off unless `web_gui` is in `/etc/tramline/config.json`, and `tramline gui` keeps working as before either way.
+
+- **It listens on its own port, over plain HTTP,** for a reverse proxy on the Pi that serves it over HTTPS, such as nginx in Docker reaching it at `host.docker.internal`, which is the `docker0` bridge. Never on the API's port, which still needs a client key.
+- **Signing in:** the authorization code flow with PKCE, as a confidential client, and the ID token's signature and claims checked. The session lasts 12 hours at most, or 1 hour unused, and Sign out, under the GUI's title, ends it.
+- **Who gets in:** anyone your provider signs in for Tramline's client, so its access settings there are the gate. `allowed_groups` limits it further, by the `groups` claim.
+- **The Pi still decides,** as with the commands and `tramline gui`, and logs each sign-in and each command by user.
+
+```json
+"web_gui": {
+  "listen_interfaces": ["docker0"],
+  "port": 8727,
+  "public_url": "https://print.devops.lan",
+  "oidc": {
+    "issuer": "https://auth.devops.lan",
+    "client_id": "<client ID>",
+    "client_secret_file": "/etc/tramline/oidc-client-secret",
+    "allowed_groups": []
+  }
+}
+```
+
+`port` defaults to 8727, and `listen`, one `address:port`, can replace `listen_interfaces` and `port`. `public_url` is the proxy's `https://` address, from which the callback address and the allowed origin are made. The secret is only in `client_secret_file`, readable by the `tramline` group, such as root:tramline mode 640, and never in the config. In the provider, register Tramline as a confidential client with PKCE on and the callback URL `<public_url>/auth/callback`, such as `https://print.devops.lan/auth/callback`. It asks for the scopes `openid profile`, and `groups` when `allowed_groups` is set.
+
+For the proxy: no WebSocket, and no headers needed. The status streams, `/v1/events` and `/pi/events`, say `X-Accel-Buffering: no`, which nginx follows, and uploads need `client_max_body_size 256m`. See the [web GUI notes](notes/web-gui.md) for the details and the security design.
 
 ## Notifications
 
@@ -221,12 +250,14 @@ This runs a print on a simulated printer on this machine, with a throwaway login
 
 ```sh
 ./sim-web.sh [--sd] [--minutes <n>] [--schedule <minutes>] [--lan] [--no-open] <file.gcode>
-./sim-gui.sh [--minutes <n>] [--fail-tram] [--no-open] [--port <n>] [file.gcode ...]   # the GUI, with these files uploaded
+./sim-gui.sh [--minutes <n>] [--fail-tram] [--web] [--no-open] [--port <n>] [file.gcode ...]   # the GUI, with these files uploaded
 ```
+
+`--web` tries the web GUI instead, served by the simulated Pi at `http://127.0.0.1:18727/`, with a made-up sign-in provider that signs anyone in as `sim`.
 
 ## Security
 
-The API uses mutual TLS: each client has its own key, and the Pi keeps a list of those allowed, by fingerprint. It listens on the LAN and on Tailscale, set by `listen_interfaces` in the Pi's config, and nowhere else. The web page is the one exception to needing a key, and can't reach the API.
+The API uses mutual TLS: each client has its own key, and the Pi keeps a list of those allowed, by fingerprint. It listens on the LAN and on Tailscale, set by `listen_interfaces` in the Pi's config, and nowhere else. The web page is the one exception to needing a key, and can't reach the API. The web GUI, if configured, has its own port and needs a sign-in with your OpenID Connect provider instead, see above and [notes/security.md](notes/security.md).
 
 ## More detail
 
