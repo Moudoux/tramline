@@ -4,7 +4,7 @@ Part of the Tramline engineering notes, see the [index](README.md). Other sectio
 
 ## Web GUI, served by the Pi
 
-**Built 2026-11-29, `go test`, headless Chrome and curl on the simulator only, not installed.** The user asked for a second way to reach the full GUI: served by the server itself and signed in with OpenID Connect through their Pocket ID, instead of a client certificate, published as `https://print.devops.lan` by nginx in a Docker container on the Pi, which terminates TLS. `tramline gui` on a computer is unchanged and needs no OIDC. The Pi side, nginx and Pocket ID's client, is the user's, in arch-config.
+**Built 2026-11-29, `go test`, headless Chrome and curl on the simulator only, not installed.** The user asked for a second way to reach the full GUI: served by the server itself and signed in with OpenID Connect through their Pocket ID, instead of a client certificate, published as `https://print.devops.lan` by nginx in a Docker container on the Pi, which terminates TLS. `tramline gui` on a computer is unchanged and needs no OIDC. The Pi side, nginx and Pocket ID's client, is the user's, in system-config.
 
 **Shape:** an opt-in `web_gui` section in `/etc/tramline/config.json`, absent meaning off. With it the server opens a second listener, plain HTTP, on the interfaces it names, `docker0` on port 8727 by default, which nginx reaches as `host.docker.internal`. It serves the GUI's page and routes behind a sign-in. The API's port, 8726, is untouched: mutual TLS with an allowed certificate for the API, and the read-only page over plain HTTP, with no GUI and no sign-in there, which a test checks.
 

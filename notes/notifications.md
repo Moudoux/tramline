@@ -2,7 +2,7 @@
 
 Part of the Tramline engineering notes, see the [index](README.md). Other sections are named in the text, as in "see Web page": the index says which file each is in.
 
-Built 2026-11-25 at the user's request: the Pi sends notifications to the user's Switchboard server, following Switchboard's own guide, `~/Documents/Code/notifications/SENDING-NOTIFICATIONS.md`. The CLI manages them with `tramline notify`, and the GUI's More tab has the same settings. **`go test`, headless Chrome and the CLI against `sim-gui.sh`, with a fake Switchboard, only. Not installed, and never sent to the real Switchboard.**
+Built 2026-11-25 at the user's request: the Pi sends notifications to the user's Switchboard server, following Switchboard's own guide, `~/Documents/Code/switchboard/SENDING-NOTIFICATIONS.md`. The CLI manages them with `tramline notify`, and the GUI's More tab has the same settings. **`go test`, headless Chrome and the CLI against `sim-gui.sh`, with a fake Switchboard, only. Not installed, and never sent to the real Switchboard.**
 
 ## Design
 

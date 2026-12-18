@@ -139,7 +139,7 @@ jobs:
           {
             echo "### Released $TAG"
             echo
-            echo "For arch-config's \`pi/\` tramline task:"
+            echo "For system-config's \`pi/\` tramline task:"
             echo
             echo '```'
             grep "$deb" SHA256SUMS
